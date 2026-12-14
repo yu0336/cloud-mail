@@ -121,7 +121,8 @@
                     width="22" height="22"/>
             </div>
           </div>
-          <div>
+          <div class="send-actions">
+            <span v-if="quota && quota.limit > 0 && !quota.exempt" class="quota-text">{{ t('todayRemaining', {count: quota.remaining}) }}</span>
             <el-dropdown split-button type="primary" trigger="click" @click="sendEmail" @command="selectSendMode">
               {{ sendButtonLabel }}
               <template #dropdown>
@@ -164,10 +165,11 @@
 </template>
 <script setup>
 import tinyEditor from '@/components/tiny-editor/index.vue'
-import {h, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, computed} from "vue";
+import {h, nextTick, onMounted, onUnmounted, reactive, ref, toRaw, computed, watch} from "vue";
 import {Icon} from "@iconify/vue";
 import {useUserStore} from "@/store/user.js";
 import {emailSend} from "@/request/email.js";
+import {sendQuota} from "@/request/my.js";
 import {isEmail} from "@/utils/verify-utils.js";
 import {useAccountStore} from "@/store/account.js";
 import {useEmailStore} from "@/store/email.js";
@@ -201,6 +203,21 @@ const accountStore = useAccountStore()
 const editor = ref({})
 const userStore = useUserStore();
 const show = ref(false);
+const quota = ref(null)
+
+function fetchQuota() {
+  sendQuota().then(data => {
+    quota.value = data
+  }).catch(() => {
+    quota.value = null
+  })
+}
+
+watch(show, (value) => {
+  if (value) {
+    fetchQuota()
+  }
+})
 const percent = ref(0)
 let percentMessage = null
 let sending = false
@@ -942,6 +959,18 @@ function close() {
       .button-item {
         display: grid;
         grid-template-columns: auto auto 1fr auto;
+
+        .send-actions {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+
+          .quota-text {
+            font-size: 12px;
+            color: var(--el-text-color-secondary);
+            white-space: nowrap;
+          }
+        }
 
         .att-add {
           cursor: pointer;
