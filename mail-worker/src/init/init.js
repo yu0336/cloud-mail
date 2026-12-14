@@ -1,4 +1,5 @@
 import userService from '../service/user-service';
+import { shanghaiDayStartUtc, shanghaiDayString } from '../utils/date-uitil';
 
 const dbInit = {
 	async init(c) {
@@ -16,7 +17,67 @@ const dbInit = {
 		await this.v3_4DB(c);
 		await this.v3_5DB(c);
 		await this.v3_6DB(c);
+		await this.v3_7DB(c);
+		await this.v3_8DB(c);
 		await userService.initAdmin(c);
+	},
+
+	// 每日发信配额计数器：独立于 email 表，删除已发送邮件不再恢复配额
+	async v3_8DB(c) {
+		try {
+			await c.env.db.prepare(`
+				CREATE TABLE IF NOT EXISTS send_quota (
+					user_id INTEGER NOT NULL,
+					day TEXT NOT NULL,
+					used INTEGER NOT NULL DEFAULT 0,
+					PRIMARY KEY (user_id, day)
+				)
+			`).run();
+		} catch (e) {
+			console.warn(`sql skip:${e.message}`);
+		}
+
+		try {
+			// 回填上海时区当日已发送收件人数，避免部署当日配额被重置（type 1 = 发送）
+			await c.env.db.prepare(`
+				INSERT INTO send_quota (user_id, day, used)
+				SELECT user_id, ?, SUM(MAX(json_array_length(recipient) + json_array_length(cc) + json_array_length(bcc), 1))
+				FROM email
+				WHERE type = 1 AND create_time >= ?
+				GROUP BY user_id
+				ON CONFLICT(user_id, day) DO NOTHING
+			`).bind(shanghaiDayString(), shanghaiDayStartUtc()).run();
+		} catch (e) {
+			console.warn(`sql skip:${e.message}`);
+		}
+	},
+
+	// 邀请码作废/总次数 + 每日发信限额
+	async v3_7DB(c) {
+		try {
+			await c.env.db.prepare(`ALTER TABLE reg_key ADD COLUMN status INTEGER NOT NULL DEFAULT 0`).run();
+		} catch (e) {
+			console.warn(`sql skip:${e.message}`);
+		}
+
+		try {
+			await c.env.db.prepare(`ALTER TABLE reg_key ADD COLUMN total_count INTEGER NOT NULL DEFAULT 0`).run();
+		} catch (e) {
+			console.warn(`sql skip:${e.message}`);
+		}
+
+		try {
+			// 存量注册码以当前剩余次数回填总次数
+			await c.env.db.prepare(`UPDATE reg_key SET total_count = count WHERE total_count = 0`).run();
+		} catch (e) {
+			console.warn(`sql skip:${e.message}`);
+		}
+
+		try {
+			await c.env.db.prepare(`ALTER TABLE setting ADD COLUMN daily_send_limit INTEGER NOT NULL DEFAULT 5`).run();
+		} catch (e) {
+			console.warn(`sql skip:${e.message}`);
+		}
 	},
 
 	async v3_6DB(c) {
