@@ -29,6 +29,13 @@ export const roleConst = {
 	}
 }
 
+export const regKeyConst = {
+	status: {
+		ACTIVE: 0,
+		REVOKED: 1
+	}
+}
+
 export const permConst = {
 	type: {
 		BUTTON: 2,
@@ -155,6 +162,7 @@ export const verifyRecordType = {
 	REG: 0,
 	ADD: 1,
 	LOGIN: 2,
+	REG_KEY: 3,
 }
 
 
