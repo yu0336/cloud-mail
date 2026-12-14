@@ -4,6 +4,10 @@ export function loginUserInfo() {
     return http.get('/my/loginUserInfo')
 }
 
+export function sendQuota() {
+    return http.get('/my/sendQuota')
+}
+
 export function resetPassword(password) {
     return http.put('/my/resetPassword', {password})
 }
