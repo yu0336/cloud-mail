@@ -55,6 +55,8 @@ const requirePerms = [
 	'/user/deleteAccount',
 	'/user/allAccount',
 	'/regKey/add',
+	'/regKey/generate',
+	'/regKey/revoke',
 	'/regKey/list',
 	'/regKey/delete',
 	'/regKey/clearNotUse',
@@ -84,9 +86,9 @@ const premKey = {
 	'setting:query': ['/setting/query'],
 	'setting:set': ['/setting/set', '/setting/setBackground','/setting/deleteBackground','/setting/setBlacklist'],
 	'analysis:query': ['/analysis/echarts'],
-	'reg-key:add': ['/regKey/add'],
+	'reg-key:add': ['/regKey/add', '/regKey/generate'],
 	'reg-key:query': ['/regKey/list','/regKey/history'],
-	'reg-key:delete': ['/regKey/delete','/regKey/clearNotUse'],
+	'reg-key:delete': ['/regKey/delete','/regKey/clearNotUse','/regKey/revoke'],
 };
 
 app.use('*', async (c, next) => {
