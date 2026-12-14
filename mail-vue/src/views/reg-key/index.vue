@@ -25,9 +25,12 @@
             <div class="info-left">
               <div class="info-left-item">
                 <span class="code" @click="copyCode(item.code)">{{ item.code }}</span>
+                <el-tag v-if="item.status === 1" type="info" style="margin-left: 8px">{{ $t('revoked') }}</el-tag>
               </div>
               <div class="info-left-item">
-                <div>{{ $t('remainingUses') }}：</div>
+                <div>{{ $t('usedUses') }}：</div>
+                <div>{{ item.usedCount }} / {{ item.totalCount }}</div>
+                <div style="margin-left: 12px">{{ $t('remainingUses') }}：</div>
                 <div v-if="item.count">{{ item.count }}</div>
                 <el-tag v-else type="danger">{{ $t('exhausted') }}</el-tag>
               </div>
@@ -37,8 +40,9 @@
               </div>
               <div class="info-left-item">
                 <div>{{ $t('validUntil') }}：</div>
-                <div v-if="item.expireTime">{{ formatExpireTime(item.expireTime) }}</div>
-                <el-tag v-else type="danger">{{ $t('expired') }}</el-tag>
+                <el-tag v-if="item.expired" type="danger">{{ $t('expired') }}</el-tag>
+                <div v-else-if="item.expireTime">{{ formatExpireTime(item.expireTime) }}</div>
+                <div v-else>{{ $t('neverExpire') }}</div>
               </div>
             </div>
             <div class="info-right">
@@ -48,6 +52,7 @@
                   <el-dropdown-menu>
                     <el-dropdown-item @click="copyCode(item.code)">{{ $t('copy') }}</el-dropdown-item>
                     <el-dropdown-item @click="openHistory(item)">{{ $t('history') }}</el-dropdown-item>
+                    <el-dropdown-item v-if="item.status !== 1" @click="revokeRegKey(item)">{{ $t('revoke') }}</el-dropdown-item>
                     <el-dropdown-item @click="deleteRegKey(item)">{{ $t('delete') }}</el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
@@ -62,7 +67,7 @@
     </el-scrollbar>
     <el-dialog v-model="showAdd" :title="$t('addRegKey')">
       <div class="container">
-        <el-input v-model="addForm.code" :placeholder="$t('regKey')" @keyup.enter="submit">
+        <el-input v-model="addForm.code" :placeholder="$t('autoGenerateCode')" @keyup.enter="submit">
           <template #suffix>
             <Icon @click.stop="genCode" class="gen-code" icon="bitcoin-icons:refresh-filled" width="24" height="24"/>
           </template>
@@ -73,7 +78,8 @@
         <el-date-picker
             v-model="addForm.expireTime"
             type="date"
-            :placeholder="$t('validUntil')"
+            clearable
+            :placeholder="$t('neverExpire')"
         />
         <el-input-number v-model="addForm.count" :min="1" :max="99999" @keyup.enter="submit"/>
         <el-button class="btn" type="primary" @click="submit" :loading="addLoading"
@@ -102,7 +108,7 @@ import loading from "@/components/loading/index.vue";
 import {useSettingStore} from "@/store/setting.js";
 import {roleSelectUse} from "@/request/role.js";
 import {useRoleStore} from "@/store/role.js";
-import {regKeyAdd, regKeyList, regKeyClearNotUse, regKeyDelete, regKeyHistory} from "@/request/reg-key.js";
+import {regKeyAdd, regKeyList, regKeyClearNotUse, regKeyDelete, regKeyHistory, regKeyGenerate, regKeyRevoke} from "@/request/reg-key.js";
 import {getTextWidth} from "@/utils/text.js";
 import dayjs from "dayjs";
 import {tzDayjs} from "@/utils/day.js";
@@ -281,16 +287,9 @@ async function copyCode(code) {
 }
 
 function genCode() {
-  addForm.code = generateRandomCode()
-}
-
-function generateRandomCode(length = 8) {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  let result = '';
-  for (let i = 0; i < length; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return result;
+  regKeyGenerate().then(res => {
+    addForm.code = res.code
+  })
 }
 
 function clearNotUse() {
@@ -314,27 +313,9 @@ function submit() {
 
   if (addLoading.value) return
 
-  if (!addForm.code) {
-    ElMessage({
-      message: $('emptyRegKeyMsg'),
-      type: "error",
-      plain: true
-    })
-    return
-  }
-
   if (!addForm.roleId) {
     ElMessage({
       message: t('emptyRole'),
-      type: "error",
-      plain: true
-    })
-    return
-  }
-
-  if (!addForm.expireTime) {
-    ElMessage({
-      message: t('emptyTimeMsg'),
       type: "error",
       plain: true
     })
@@ -350,8 +331,21 @@ function submit() {
     return
   }
 
+  // 自定义邀请码须与生成码同格式；留空由服务器生成
+  const code = (addForm.code || '').trim().toUpperCase()
+  if (code && !/^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/.test(code)) {
+    ElMessage({
+      message: t('regKeyFormatMsg'),
+      type: "error",
+      plain: true
+    })
+    return
+  }
+
   addLoading.value = true
-  regKeyAdd({...addForm, expireTime: toExpireUtc(addForm.expireTime)}).then(() => {
+  // 邀请码留空由服务器生成；有效期留空表示永不过期
+  const form = {...addForm, code, expireTime: addForm.expireTime ? toExpireUtc(addForm.expireTime) : null}
+  regKeyAdd(form).then(res => {
     showAdd.value = false
     resetForm()
     ElMessage({
@@ -359,10 +353,30 @@ function submit() {
       type: "success",
       plain: true
     })
+    if (res?.code) {
+      copyCode(res.code)
+    }
     getList()
   }).finally(() => {
     addLoading.value = false
   })
+}
+
+function revokeRegKey(regKey) {
+  ElMessageBox.confirm(t('revokeConfirm', {msg: regKey.code}), {
+    confirmButtonText: t('confirm'),
+    cancelButtonText: t('cancel'),
+    type: 'warning'
+  }).then(() => {
+    regKeyRevoke(regKey.regKeyId).then(() => {
+      getList()
+      ElMessage({
+        message: t('revokeSuccessMsg'),
+        type: "success",
+        plain: true
+      })
+    })
+  });
 }
 
 function deleteRegKey(regKey) {
@@ -384,9 +398,14 @@ function deleteRegKey(regKey) {
 
 function resetForm() {
   addForm.code = ''
+  addForm.count = 1
+  addForm.expireTime = null
 }
 
 function openAdd() {
+  resetForm()
+  // 默认 30 天有效期，可清空改为永不过期
+  addForm.expireTime = dayjs().add(30, 'day').toDate()
   genCode()
   showAdd.value = true
 }
