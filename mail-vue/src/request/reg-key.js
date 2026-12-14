@@ -8,6 +8,14 @@ export function regKeyAdd(form) {
     return http.post('/regKey/add',form)
 }
 
+export function regKeyGenerate() {
+    return http.get('/regKey/generate')
+}
+
+export function regKeyRevoke(regKeyId) {
+    return http.put('/regKey/revoke', {regKeyId})
+}
+
 export function regKeyDelete(regKeyIds) {
     return http.delete('/regKey/delete?regKeyIds='+ regKeyIds)
 }

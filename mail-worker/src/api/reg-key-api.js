@@ -4,7 +4,17 @@ import regKeyService from '../service/reg-key-service';
 import userContext from '../security/user-context';
 
 app.post('/regKey/add', async (c) => {
-	await regKeyService.add(c, await c.req.json(), await userContext.getUserId(c));
+	const code = await regKeyService.add(c, await c.req.json(), await userContext.getUserId(c));
+	return c.json(result.ok({code}));
+})
+
+app.get('/regKey/generate', async (c) => {
+	const code = await regKeyService.generate(c);
+	return c.json(result.ok({code}));
+})
+
+app.put('/regKey/revoke', async (c) => {
+	await regKeyService.revoke(c, await c.req.json());
 	return c.json(result.ok());
 })
 

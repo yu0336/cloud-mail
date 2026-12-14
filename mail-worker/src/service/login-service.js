@@ -1,7 +1,7 @@
 import BizError from '../error/biz-error';
 import userService from './user-service';
 import emailUtils from '../utils/email-utils';
-import { isDel, settingConst, userConst } from '../const/entity-const';
+import { isDel, regKeyConst, settingConst, userConst } from '../const/entity-const';
 import JwtUtils from '../utils/jwt-utils';
 import { v4 as uuidv4 } from 'uuid';
 import KvConst from '../const/kv-const';
@@ -67,9 +67,31 @@ const loginService = {
 
 		let type = null;
 		let regKeyId = 0
+		let turnstileVerified = false
+		let regKeyThrottled = false
+
+		// 邀请码猜测防护：同 IP 失败达阈值后，校验邀请码前须先通过人机验证
+		if (regKey !== settingConst.regKey.CLOSE && code) {
+			regKeyThrottled = await verifyRecordService.isRegKeyThrottled(c);
+			if (regKeyThrottled) {
+				if (oauth) {
+					throw new BizError(t('regKeyThrottled'), 429)
+				}
+				await turnstileService.verify(c, token)
+				turnstileVerified = true
+			}
+		}
 
 		if (regKey === settingConst.regKey.OPEN) {
-			const result = await this.handleOpenRegKey(c, regKey, code)
+			let result
+			try {
+				result = await this.handleOpenRegKey(c, regKey, code)
+			} catch (error) {
+				if (code) {
+					await verifyRecordService.recordRegKeyFail(c)
+				}
+				throw error
+			}
 			type = result?.type
 			regKeyId = result?.regKeyId
 		}
@@ -116,12 +138,14 @@ const loginService = {
 
 		if (registerVerify === settingConst.registerVerify.OPEN) {
 			regVerifyOpen = true
-			await turnstileService.verify(c,token)
+			if (!turnstileVerified) {
+				await turnstileService.verify(c,token)
+			}
 		}
 
 		if (registerVerify === settingConst.registerVerify.COUNT) {
-			regVerifyOpen = await verifyRecordService.isOpenRegVerify(c, regVerifyCount);
-			if (regVerifyOpen) {
+			regVerifyOpen = regKeyThrottled || await verifyRecordService.isOpenRegVerify(c, regVerifyCount);
+			if (regVerifyOpen && !turnstileVerified) {
 				await turnstileService.verify(c,token)
 			}
 		}
@@ -133,6 +157,7 @@ const loginService = {
 
 		if (usingRegKey && !await regKeyService.consumeCount(c, code)) {
 			if (regKey === settingConst.regKey.OPEN) {
+				await verifyRecordService.recordRegKeyFail(c)
 				throw new BizError(t('noRegKeyCount'))
 			}
 			type = null
@@ -183,11 +208,16 @@ const loginService = {
 			throw new BizError(t('notExistRegKey'));
 		}
 
+		if (regKeyRow.status === regKeyConst.status.REVOKED) {
+			throw new BizError(t('regKeyRevoked'));
+		}
+
 		if (regKeyRow.count <= 0) {
 			throw new BizError(t('noRegKeyCount'));
 		}
 
-		if (!toUtc(regKeyRow.expireTime).isAfter(toUtc())) {
+		// expireTime 为空表示永不过期
+		if (regKeyRow.expireTime && !toUtc(regKeyRow.expireTime).isAfter(toUtc())) {
 			throw new BizError(t('regKeyExpire'));
 		}
 
@@ -210,11 +240,19 @@ const loginService = {
 
 		const regKeyRow = await regKeyService.selectByCode(c, code);
 
+		// 可选模式下无效码回退默认角色，但失败尝试同样计数防猜测
 		if (!regKeyRow) {
+			await verifyRecordService.recordRegKeyFail(c)
 			return null
 		}
 
-		if (regKeyRow.count <= 0 || !toUtc(regKeyRow.expireTime).isAfter(toUtc())) {
+		if (regKeyRow.status === regKeyConst.status.REVOKED) {
+			await verifyRecordService.recordRegKeyFail(c)
+			return null
+		}
+
+		if (regKeyRow.count <= 0 || (regKeyRow.expireTime && !toUtc(regKeyRow.expireTime).isAfter(toUtc()))) {
+			await verifyRecordService.recordRegKeyFail(c)
 			return null
 		}
 

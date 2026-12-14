@@ -167,6 +167,21 @@
               </div>
               <div class="setting-item">
                 <div>
+                  <span>{{ $t('dailySendLimit') }}</span>
+                  <el-tooltip effect="dark" :content="$t('dailySendLimitDesc')">
+                    <Icon class="warning" icon="fe:warning" width="18" height="18"/>
+                  </el-tooltip>
+                </div>
+                <div>
+                  <span style="margin-right: 10px">{{ setting.dailySendLimit }}</span>
+                  <el-button class="opt-button" style="margin-top: 0" size="small" type="primary"
+                             :aria-label="$t('dailySendLimit')" @click="openDailySendLimit">
+                    <Icon icon="fluent:settings-48-regular" width="18" height="18"/>
+                  </el-button>
+                </div>
+              </div>
+              <div class="setting-item">
+                <div>
                   <span>{{ $t('noRecipientTitle') }}</span>
                   <el-tooltip effect="dark" :content="$t('noRecipientDesc')">
                     <Icon class="warning" icon="fe:warning" width="18" height="18"/>
@@ -748,6 +763,13 @@ Authorization: &lt;secret&gt;</pre>
           <el-button native-type="submit" type="primary" :loading="settingLoading">{{ $t('save') }}</el-button>
         </form>
       </el-dialog>
+      <el-dialog v-model="dailySendLimitShow" :title="$t('dailySendLimit')"
+                 @closed="dailySendLimit = setting.dailySendLimit">
+        <form @submit.prevent="saveDailySendLimit">
+          <el-input-number v-model="dailySendLimit" :min="0" :precision="0"/>
+          <el-button native-type="submit" type="primary" :loading="settingLoading">{{ $t('save') }}</el-button>
+        </form>
+      </el-dialog>
       <el-dialog v-model="addVerifyCountShow" :title="$t('rulesVerifyTitle',{count: addVerifyCount})"
                  @closed="addVerifyCount = setting.addVerifyCount">
         <form @submit.prevent>
@@ -986,12 +1008,14 @@ let backgroundFile = {}
 const showSetBackground = ref(false)
 let regVerifyCount = ref(1)
 const loginVerifyCount = ref(1)
+const dailySendLimit = ref(5)
 let addVerifyCount = ref(1)
 let backup = '{}'
 const addS3Show = ref(false)
 const addVerifyCountShow = ref(false)
 const regVerifyCountShow = ref(false)
 const loginVerifyCountShow = ref(false)
+const dailySendLimitShow = ref(false)
 const resendTokenForm = reactive({
   domain: '',
   token: '',
@@ -1105,6 +1129,7 @@ function getSettings() {
     addVerifyCount.value = setting.value.addVerifyCount
     regVerifyCount.value = setting.value.regVerifyCount
     loginVerifyCount.value = setting.value.loginVerifyCount
+    dailySendLimit.value = setting.value.dailySendLimit ?? 5
     resetNoticeForm()
     resetAddS3Form()
     resetEmailPrefix()
@@ -1134,6 +1159,11 @@ function openRegVerifyCount() {
 function openLoginVerifyCount() {
   if (settingLoading.value) return
   loginVerifyCountShow.value = true
+}
+
+function openDailySendLimit() {
+  if (settingLoading.value) return
+  dailySendLimitShow.value = true
 }
 
 function resetAddS3Form() {
@@ -1197,6 +1227,10 @@ function saveRegVerifyCount() {
 
 function saveLoginVerifyCount() {
   editSetting({loginVerifyCount: loginVerifyCount.value || 1})
+}
+
+function saveDailySendLimit() {
+  editSetting({dailySendLimit: dailySendLimit.value ?? 5})
 }
 
 const compareByLengthAndUpperCase = (a, b, key) => {
@@ -1732,6 +1766,7 @@ function editSetting(settingForm, refreshStatus = true) {
     addVerifyCountShow.value = false
     regVerifyCountShow.value = false
     loginVerifyCountShow.value = false
+    dailySendLimitShow.value = false
     noticePopupShow.value = false
     addS3Show.value = false
     emailPrefixShow.value = false
