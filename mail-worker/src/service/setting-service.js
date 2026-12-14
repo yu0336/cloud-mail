@@ -7,7 +7,7 @@ import r2Service from './r2-service';
 import constant from '../const/constant';
 import BizError from '../error/biz-error';
 import {t} from '../i18n/i18n'
-import verifyRecordService from './verify-record-service';
+import verifyRecordService, { REG_KEY_FAIL_LIMIT } from './verify-record-service';
 import userContext from '../security/user-context';
 import domainUtils from '../utils/domain-uitls';
 import { dbInit } from '../init/init';
@@ -70,6 +70,7 @@ const settingService = {
 		setting.projectLink = projectLink;
 		setting.loginVerify ??= settingConst.loginVerify.CLOSE;
 		setting.loginVerifyCount ??= 1;
+		setting.dailySendLimit ??= 5;
 
 		setting.emailPrefixFilter = setting.emailPrefixFilter.split(",").filter(Boolean);
 		setting.autoRefresh = Number(setting.autoRefresh) === 1 ? 1 : 2; // 1 关闭，2 开启
@@ -111,6 +112,9 @@ const settingService = {
 			if (row.type === verifyRecordType.LOGIN) {
 				loginVerifyOpen = row.count >= settingRow.loginVerifyCount
 			}
+			if (row.type === verifyRecordType.REG_KEY && row.count >= REG_KEY_FAIL_LIMIT) {
+				regVerifyOpen = true
+			}
 		})
 
 		settingRow.regVerifyOpen = regVerifyOpen
@@ -149,6 +153,11 @@ const settingService = {
 
 		if (params.loginVerifyCount !== undefined && (!Number.isSafeInteger(params.loginVerifyCount) || params.loginVerifyCount < 1)) {
 			params.loginVerifyCount = 1;
+		}
+
+		if (params.dailySendLimit !== undefined) {
+			const limit = Number(params.dailySendLimit);
+			params.dailySendLimit = Number.isSafeInteger(limit) && limit >= 0 ? limit : 5;
 		}
 
 		await orm(c).update(setting).set({ ...params }).returning().get();

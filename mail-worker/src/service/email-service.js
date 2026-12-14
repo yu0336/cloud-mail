@@ -26,6 +26,7 @@ import telegramService from './telegram-service';
 import webhookService from './webhook-service';
 import forwardMime from '../utils/forward-mime';
 import verifyUtils from '../utils/verify-utils';
+import { shanghaiDayString } from '../utils/date-uitil';
 import { notifyMailWsFromContext } from '../websocket/notify';
 import proxyService from './proxy-service';
 
@@ -398,6 +399,69 @@ const emailService = {
 		return result;
 	},
 
+	// 每日发信配额计数器（send_quota 表，按上海时区日期分桶）。
+	// 计数独立于 email 表：并发发送靠原子预留互斥，删除已发送邮件也不会恢复配额。
+	async getSendQuotaUsed(c, userId, day = shanghaiDayString()) {
+		const row = await c.env.db.prepare(`SELECT used FROM send_quota WHERE user_id = ? AND day = ?`)
+			.bind(userId, day).first();
+		return row?.used || 0;
+	},
+
+	// 发送前原子预留配额：单条 UPSERT 完成校验与累加，无返回行表示超限
+	async reserveSendQuota(c, userId, count, limit, day = shanghaiDayString()) {
+		if (count <= 0) {
+			return true;
+		}
+		// 首次插入无既有行可比，count 本身超限时直接拒绝，避免写入超限计数
+		if (count > limit) {
+			return false;
+		}
+		const row = await c.env.db.prepare(`
+			INSERT INTO send_quota (user_id, day, used) VALUES (?, ?, ?)
+			ON CONFLICT(user_id, day) DO UPDATE SET used = send_quota.used + excluded.used
+			WHERE send_quota.used + excluded.used <= ?
+			RETURNING used
+		`).bind(userId, day, count, limit).first();
+		return !!row;
+	},
+
+	// 发送失败时退回预留的配额
+	async releaseSendQuota(c, userId, count, day = shanghaiDayString()) {
+		if (count <= 0) {
+			return;
+		}
+		await c.env.db.prepare(`UPDATE send_quota SET used = MAX(used - ?, 0) WHERE user_id = ? AND day = ?`)
+			.bind(count, userId, day).run();
+	},
+
+	// 退回本次预留中未实际投递的部分；退回失败只记日志，不掩盖发送本身的错误
+	async releaseUnusedSendQuota(c, userId, reserved, delivered, day) {
+		const refund = reserved - delivered;
+		if (refund <= 0) {
+			return;
+		}
+		try {
+			await this.releaseSendQuota(c, userId, refund, day);
+		} catch (e) {
+			console.error(`send quota release failed: ${e.message}`);
+		}
+	},
+
+	// 每日发信配额：limit 为 0 表示不限额，超级管理员豁免
+	async getDailySendQuota(c, userId, userRow) {
+		const { dailySendLimit } = await settingService.query(c);
+		const limit = Number(dailySendLimit) || 0;
+		const row = userRow || await userService.selectById(c, userId);
+		const exempt = !!row && c.env.admin === row.email;
+		const used = exempt || limit <= 0 ? 0 : await this.getSendQuotaUsed(c, userId);
+		return {
+			limit,
+			used,
+			remaining: limit > 0 ? Math.max(limit - used, 0) : null,
+			exempt
+		};
+	},
+
 	// 发送入口：公共校验、参数准备、渠道选择和结果汇总。
 	async send(c, params, userId) {
 		let {
@@ -421,7 +485,7 @@ const emailService = {
 		ccEmail.forEach(address => takenAddress.add(address.toLowerCase()));
 		bccEmail = bccEmail.filter(address => !takenAddress.has(address.toLowerCase()));
 
-		const { resendTokens, r2Domain, send, domainList } = await settingService.query(c);
+		const { resendTokens, r2Domain, send, domainList, dailySendLimit } = await settingService.query(c);
 
 		// 引用正文里的 /proxy?url= 还原成原始外链再发。
 		content = proxyService.restoreHtml(content);
@@ -555,6 +619,8 @@ const emailService = {
 		}
 
 		// sendParams 用于渠道请求，saveParams 保留保存记录所需的账号、权限和附件数据。
+		// quotaTracker 记录实际落库的投递人数，供发送失败时退回未投递的预留配额。
+		const quotaTracker = { delivered: 0 };
 		const context = {
 			separate, allInternal, useCloudflareEmail, resendToken, sendParams,
 			saveParams: {
@@ -563,9 +629,23 @@ const emailService = {
 				ccEmail, bccEmail,
 				messageId: emailRow.messageId,
 				sendType, useCloudflareEmail, roleRow, r2Domain,
-				imageDataList, attachments
+				imageDataList, attachments, quotaTracker
 			}
 		};
+
+		// 每日发信限额（全站统一，管理员豁免，limit 为 0 不限额）：
+		// 调用发信渠道前原子预留配额，超限整封拒绝；失败时按未投递人数退回。
+		const dailyLimit = Number(dailySendLimit) || 0;
+		const quotaDay = shanghaiDayString();
+		let quotaReserved = 0;
+		if (c.env.admin !== userRow.email && dailyLimit > 0 && quotaCount > 0) {
+			const reserved = await this.reserveSendQuota(c, userId, quotaCount, dailyLimit, quotaDay);
+			if (!reserved) {
+				const used = await this.getSendQuotaUsed(c, userId, quotaDay);
+				throw new BizError(t('dailySendLimitExceeded', { limit: dailyLimit, remaining: Math.max(dailyLimit - used, 0) }), 403);
+			}
+			quotaReserved = quotaCount;
+		}
 
 		// 全部站内收件人走本地投递；存在站外收件人时优先 CF，其次 Resend。
 		let deliveries;
@@ -581,13 +661,22 @@ const emailService = {
 		let sendError = '';
 
 		// 渠道每完成一组发送并保存记录后返回结果，后续发送失败仍保留已完成部分。
-		for await (const delivery of deliveries) {
-			if (delivery.error) {
-				sendError = delivery.error.message;
-				break;
-			}
+		try {
+			for await (const delivery of deliveries) {
+				if (delivery.error) {
+					sendError = delivery.error.message;
+					break;
+				}
 
-			emailResults.push(...delivery.emails);
+				emailResults.push(...delivery.emails);
+			}
+		} catch (error) {
+			await this.releaseUnusedSendQuota(c, userId, quotaReserved, quotaTracker.delivered, quotaDay);
+			throw error;
+		}
+
+		if (sendError) {
+			await this.releaseUnusedSendQuota(c, userId, quotaReserved, quotaTracker.delivered, quotaDay);
 		}
 
 		if (!separate) {
@@ -711,6 +800,11 @@ const emailService = {
 		}
 
 		const emailResult = await orm(c).insert(email).values(emailData).returning().get();
+
+		// 发件记录落库即视为已投递，计入每日配额的实际消耗
+		if (params.quotaTracker) {
+			params.quotaTracker.delivered += deliveredCount;
+		}
 
 		if (imageDataList.length > 0) {
 			await attService.saveArticleAtt(c, imageDataList, userId, accountId, emailResult.emailId);

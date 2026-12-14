@@ -5,6 +5,9 @@ import dayjs from 'dayjs';
 import reqUtils from '../utils/req-utils';
 import { verifyRecordType } from '../const/entity-const';
 
+// 同一 IP 邀请码校验失败达到该次数后，注册须先通过人机验证（记录每日 UTC 0 点由 clearRecord 清理）
+export const REG_KEY_FAIL_LIMIT = 5;
+
 const verifyRecordService = {
 
 	async selectListByIP(c) {
@@ -35,6 +38,29 @@ const verifyRecordService = {
 				.bind(ip, type, limit)
 		]);
 		return updated.results.length > 0;
+	},
+
+	// 原子记录一次邀请码校验失败，返回累计失败次数（与登录尝试共用 verify_record 存储）
+	async recordRegKeyFail(c) {
+		const ip = reqUtils.getIp(c);
+		const type = verifyRecordType.REG_KEY;
+		const db = c.env.db;
+
+		const [, updated] = await db.batch([
+			db.prepare(`INSERT INTO verify_record (ip, type, count)
+				SELECT ?, ?, 0 WHERE NOT EXISTS (SELECT 1 FROM verify_record WHERE ip = ? AND type = ?)`)
+				.bind(ip, type, ip, type),
+			db.prepare(`UPDATE verify_record SET count = count + 1, update_time = CURRENT_TIMESTAMP
+				WHERE ip = ? AND type = ? RETURNING count`)
+				.bind(ip, type)
+		]);
+		return updated.results[0]?.count || 0;
+	},
+
+	async isRegKeyThrottled(c) {
+		const ip = reqUtils.getIp(c);
+		const row = await orm(c).select().from(verifyRecord).where(and(eq(verifyRecord.ip, ip), eq(verifyRecord.type, verifyRecordType.REG_KEY))).get();
+		return !!row && row.count >= REG_KEY_FAIL_LIMIT;
 	},
 
 	async isOpenRegVerify(c, regVerifyCount) {
