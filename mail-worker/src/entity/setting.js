@@ -13,6 +13,7 @@ export const setting = sqliteTable('setting', {
 	loginVerifyCount: integer('login_verify_count').default(1).notNull(),
 	addVerifyCount: integer('add_verify_count').default(1).notNull(),
 	send: integer('send').default(1).notNull(),
+	dailySendLimit: integer('daily_send_limit').default(5).notNull(),
 	r2Domain: text('r2_domain'),
 	secretKey: text('secret_key'),
 	siteKey: text('site_key'),
